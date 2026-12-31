@@ -654,8 +654,7 @@ static void hook_selinux_status_open()
     }
     sel_open_handle_status_fn new_fn = my_sel_open_handle_status;
     orig_sel_open_handle_status = *sel_open_handle_status_slot;
-    int ret = ksu_selinux_hook_slot(sel_open_handle_status_slot, &new_fn,
-                                    (void **)&callthru_sel_open_handle_status);
+    int ret = ksu_selinux_hook_slot(sel_open_handle_status_slot, &new_fn, (void **)&callthru_sel_open_handle_status);
     if (ret) {
         pr_err("selinux_hide: init: patch_text sel_open_handle_status err: %d\n", ret);
         sel_open_handle_status_slot = NULL;

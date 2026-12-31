@@ -58,16 +58,26 @@ void ksu_put_cred(const struct cred *cred);
 int ksu_commit_creds(struct cred *cred);
 
 #else
-static inline bool ksu_samsung_rkp_active(void) { return false; }
-static inline int ksu_rkp_branch_patch(void *dst, void *src) { return -EOPNOTSUPP; }
+static inline bool ksu_samsung_rkp_active(void)
+{
+    return false;
+}
+static inline int ksu_rkp_branch_patch(void *dst, void *src)
+{
+    return -EOPNOTSUPP;
+}
 static inline int ksu_rkp_branch_patch_with_callthrough(void *dst, void *src, void **callthrough)
 {
     return -EOPNOTSUPP;
 }
-static inline void ksu_put_cred(const struct cred *cred) { put_cred(cred); }
-static inline int ksu_commit_creds(struct cred *cred) { return commit_creds(cred); }
+static inline void ksu_put_cred(const struct cred *cred)
+{
+    put_cred(cred);
+}
+static inline int ksu_commit_creds(struct cred *cred)
+{
+    return commit_creds(cred);
+}
 #endif
-
-
 
 #endif
