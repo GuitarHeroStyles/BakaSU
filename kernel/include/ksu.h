@@ -40,8 +40,8 @@ void setup_ksu_cred(void);
 DECLARE_STATIC_KEY_FALSE(ksu_kdp_key);
 DECLARE_STATIC_KEY_FALSE(ksu_rkp_key);
 
-int init_jailbreak(void);
-void exit_jailbreak(void);
+int ksu_init_samsung_compat(void);
+void ksu_exit_samsung_compat(void);
 
 int ksu_rkp_branch_patch(void *dst, void *src);
 int ksu_rkp_branch_patch_with_callthrough(void *dst, void *src, void **callthrough);
@@ -58,8 +58,6 @@ void ksu_put_cred(const struct cred *cred);
 int ksu_commit_creds(struct cred *cred);
 
 #else
-static inline int init_jailbreak(void) { return 0; }
-static inline void exit_jailbreak(void) { }
 static inline bool ksu_samsung_rkp_active(void) { return false; }
 static inline int ksu_rkp_branch_patch(void *dst, void *src) { return -EOPNOTSUPP; }
 static inline int ksu_rkp_branch_patch_with_callthrough(void *dst, void *src, void **callthrough)

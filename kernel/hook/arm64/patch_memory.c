@@ -360,8 +360,10 @@ int ksu_patch_text(void *dst, void *src, size_t len, int flags)
 #endif
     };
 
+#ifdef KSU_SAMSUNG_COMPAT
     if (ksu_samsung_rkp_active() && len == sizeof(void *))
         return ksu_rkp_branch_patch(dst, src);
+#endif
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 8, 0)
     int ret;

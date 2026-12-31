@@ -1,42 +1,42 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* Samsung KDP/RKP/DEFEX module compatibility.
- * Adapted from diabl0w's KernelSU work:
- * https://github.com/tiann/KernelSU/pull/3899
- */
 #include "ksu.h"
 
-#ifdef KSU_SAMSUNG_COMPAT
+#include <linux/completion.h>
+#include <linux/cred.h>
 #include <linux/jump_label.h>
+#include <linux/moduleloader.h>
+#include <linux/mutex.h>
+#include <linux/pid.h>
+#include <linux/rcupdate.h>
+#include <linux/sched.h>
+#include <linux/sched/task.h>
+#include <linux/sched/user.h>
+#include <linux/set_memory.h>
+#include <linux/user_namespace.h>
+#include <linux/version.h>
+#include <linux/vmalloc.h>
+#include <linux/workqueue.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
+#include <linux/execmem.h>
+#endif
 
+#include "hook/patch_memory.h"
 #include "infra/symbol_resolver.h"
 #include "klog.h"
 
-DEFINE_STATIC_KEY_FALSE(ksu_rkp_key);
+#ifdef KSU_SAMSUNG_COMPAT
 
-void rkp_jb_init(void)
-{
-    if (find_kernel_symbol_exact("rkp_started")) {
-        static_branch_enable(&ksu_rkp_key);
-        pr_info("Samsung RKP detected\n");
-    }
-}
+DEFINE_STATIC_KEY_FALSE(ksu_rkp_key);
 
 #ifdef __aarch64__
 
-#include <linux/moduleloader.h>
-#include <linux/mutex.h>
-#include <linux/version.h>
-#include <linux/vmalloc.h>
-#include <linux/set_memory.h>
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 10, 0)
-#include <linux/execmem.h>
 #define ksu_exec_alloc(sz) execmem_alloc(EXECMEM_MODULE_TEXT, (sz))
 #define ksu_exec_free(p) execmem_free(p)
 #else
 #define ksu_exec_alloc(sz) module_alloc(sz)
 #define ksu_exec_free(p) vfree(p)
 #endif
-#include "hook/patch_memory.h"
 
 #ifdef CONFIG_ARM64_BTI_KERNEL
 #define KSU_LANDING_PAD_INSN 0xD503245Fu
@@ -53,12 +53,6 @@ struct ksu_branch_site {
 };
 
 #define KSU_MAX_BRANCH_SITES 16
-/*
- * Stub layout (16 bytes, callable entry at stub+4):
- *   [kcfi_hash][landing_pad][insn_at_patch][B fn+resume]
- *   landing_pad = insn_at_fn0 (PAC insn, signs LR) when PAC was replaced,
- *                 BTI C when enabled, NOP otherwise.
- */
 #define KSU_STUB_SIZE 16
 
 static struct ksu_branch_site ksu_sites[KSU_MAX_BRANCH_SITES];
@@ -76,9 +70,6 @@ static u32 ksu_encode_b(void *from, void *to)
     return 0x14000000u | (u32)(imm26 & 0x3FFFFFFu);
 }
 
-/* PACIASP/PACIBSP sign LR in place.  If left at fn+0 before branching to a new
- * function that also has PACXSP, LR gets double-signed and AUTXSP at the new
- * function's epilogue fails with an FPAC fatal exception. */
 static bool ksu_insn_is_pac_signing(u32 insn)
 {
     return insn == 0xD503233F || insn == 0xD503237F;
@@ -196,10 +187,6 @@ int ksu_rkp_branch_patch_with_callthrough(void *dst, void *src, void **callthrou
 
     u32 fn0_insn = *(u32 *)current_fn;
     insn_at_patch = fn0_insn;
-    /* Advance past BTI/PAC preamble instructions (up to 2) so we don't
-     * clobber the BTI landing pad at fn+0.  Indirect calls via the syscall
-     * table use BLR; without a valid landing pad at fn+0 the CPU would raise
-     * an EL1 BTI violation. */
     int preamble_skip = 0;
     while (preamble_skip < 2 && ksu_insn_is_bti_landing_pad(insn_at_patch)) {
         preamble_skip++;
@@ -214,10 +201,6 @@ int ksu_rkp_branch_patch_with_callthrough(void *dst, void *src, void **callthrou
         return -EINVAL;
     }
 
-    /* PACIASP/PACIBSP at fn+0 cannot simply be left in place: it would sign LR
-     * before the branch to new_fn, and if new_fn also has PACXSP at its entry,
-     * LR gets double-signed and AUTXSP at new_fn's epilogue fails (FPAC panic).
-     * Replace fn+0 with a landing pad without signing. */
     u32 insn_at_fn0 = 0;
     if (preamble_skip > 0 && ksu_insn_is_pac_signing(fn0_insn))
         insn_at_fn0 = fn0_insn;
@@ -241,10 +224,6 @@ int ksu_rkp_branch_patch_with_callthrough(void *dst, void *src, void **callthrou
         return -ERANGE;
     }
 
-    /* Stub page is RO+X; write each word via fixmap (same path as kprobes).
-     * KCFI hash is copied from current_fn-4 so indirect callers pass the check.
-     * Stub is not yet reachable, so these writes don't need to be atomic with
-     * the live-function patch below. */
     ret = aarch64_insn_write((u8 *)stub + 0, *(u32 *)((u8 *)current_fn - 4));
     if (!ret)
         ret = aarch64_insn_write((u8 *)stub + 4, stub_landing_pad);
@@ -264,8 +243,6 @@ int ksu_rkp_branch_patch_with_callthrough(void *dst, void *src, void **callthrou
         smp_wmb();
     }
 
-    /* Commit fn+0 (landing pad, replacing PAC sign) and fn+preamble_skip (B new_fn)
-     * in a single stop_machine so no CPU ever sees a partial state. */
     if (insn_at_fn0) {
         u32 landing_pad = KSU_LANDING_PAD_INSN;
         void *addrs[2] = { current_fn, patch_addr };
@@ -350,21 +327,6 @@ void *ksu_rkp_get_stub(void *fn)
 }
 
 #endif /* __aarch64__ */
-
-#include <linux/completion.h>
-#include <linux/cred.h>
-#include <linux/jump_label.h>
-#include <linux/pid.h>
-#include <linux/rcupdate.h>
-#include <linux/sched.h>
-#include <linux/sched/task.h>
-#include <linux/sched/user.h>
-#include <linux/user_namespace.h>
-#include <linux/version.h>
-#include <linux/workqueue.h>
-
-#include "infra/symbol_resolver.h"
-#include "klog.h"
 
 #ifndef __nocfi
 #define __nocfi
@@ -541,9 +503,6 @@ void kdp_jb_exit(void)
     static_branch_disable(&ksu_kdp_key);
 }
 
-#include "infra/symbol_resolver.h"
-#include "klog.h"
-
 static void *defex_enforce_fn;
 static bool defex_patched;
 static int defex_allow(void)
@@ -577,25 +536,18 @@ void defex_jb_exit(void)
     }
 }
 
-#include <linux/jump_label.h>
-
-
-void kdp_jb_init(void);
-void kdp_jb_exit(void);
-void rkp_jb_init(void);
-void rkp_jb_exit(void);
-void defex_jb_init(void);
-void defex_jb_exit(void);
-
-int init_jailbreak(void)
+int ksu_init_samsung_compat(void)
 {
     kdp_jb_init();
-    rkp_jb_init();
+    if (find_kernel_symbol_exact("rkp_started")) {
+        static_branch_enable(&ksu_rkp_key);
+        pr_info("Samsung RKP detected\n");
+    }
     defex_jb_init();
     return 0;
 }
 
-void exit_jailbreak(void)
+void ksu_exit_samsung_compat(void)
 {
     defex_jb_exit();
     kdp_jb_exit();
